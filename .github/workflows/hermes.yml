@@ -1,0 +1,66 @@
+name: Hermes Bytecode Analyzer
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  analyze:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install analyzer
+        run: pip install hermes-dec
+      - name: Check installation
+        run: |
+          command -v hbc-file-parser
+          command -v hbc-disassembler
+          command -v hbc-decompiler
+          pip show hermes-dec
+      - name: Validate bundle
+        run: |
+          mkdir -p output
+          python - <<'PY'
+          import pathlib, struct, hashlib
+          p = pathlib.Path("main.jsbundle")
+          if not p.is_file():
+              raise SystemExit("Add an authorized Hermes bundle in a private repository before analysis.")
+          data = p.read_bytes()
+          if len(data) < 12:
+              raise SystemExit("Invalid bundle")
+          magic, version = struct.unpack_from("<QI", data)
+          if magic != 0x1F1903C103BC1FC6:
+              raise SystemExit("Invalid Hermes magic")
+          info = f"Version: {version}\nSize: {len(data)}\nSHA256: {hashlib.sha256(data).hexdigest()}\n"
+          print(info)
+          pathlib.Path("output/bundle_info.txt").write_text(info)
+          PY
+      - name: Parse metadata
+        continue-on-error: true
+        run: hbc-file-parser main.jsbundle > output/bytecode_info.txt 2> output/parser_errors.txt
+      - name: Disassemble
+        run: hbc-disassembler main.jsbundle output/disassembly.hasm 2> output/disassembly_errors.txt
+      - name: Decompile
+        if: success() || failure()
+        continue-on-error: true
+        run: |
+          if [ -f output/bundle_info.txt ]; then
+            hbc-decompiler main.jsbundle output/decompiled.js 2> output/decompiler_errors.txt
+          fi
+      - name: Extract strings
+        if: always()
+        run: |
+          mkdir -p output
+          if [ -f output/bundle_info.txt ]; then
+            strings -a -n 5 main.jsbundle > output/strings.txt
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Hermes-Analysis
+          path: output/
+          retention-days: 7
+          compression-level: 6
